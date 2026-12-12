@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+cache/
+session.json
+samples/
+build/
+dist/
+*.spec.bak
+
+# local artifacts
+_recover/
+backup/*.exe
+backup/*.pyc
+*.log
+nul
+graphify-out/
+PLAN.md
+HANDOFF.md
+SPEC.md
