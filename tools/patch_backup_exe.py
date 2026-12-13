@@ -1,4 +1,4 @@
-r"""Patch Emoji Sorter exe (PyInstaller onefile, Python 3.15) without source.
+﻿r"""Patch Emoji Sorter exe (PyInstaller onefile, Python 3.15) without source.
 
 Usage:
   .venv\Scripts\python.exe tools/patch_backup_exe.py --base "backup/Emoji Sorter_backup_12-12-26.exe" --out "dist/Emoji Sorter.patched.exe"
@@ -360,7 +360,272 @@ def _update_card_drag(self, global_pos):
     session['target_pos'] = pos
 '''
 
-FINISH_CARD_DRAG_SRC = r'''
+START_CARD_DRAG_SRC = r"""
+def start_card_drag(self, card, global_pos=None, *args, **kwargs):
+    try:
+        try:
+            from PySide6.QtCore import QPoint
+        except Exception:
+            pass
+        try:
+            from PySide6.QtGui import QCursor
+        except Exception:
+            QCursor = None
+        if global_pos is None:
+            try:
+                if QCursor is not None:
+                    global_pos = QCursor.pos()
+            except Exception:
+                global_pos = None
+        # If global_pos looks like an event, extract.
+        try:
+            if global_pos is not None and hasattr(global_pos, 'globalPosition') and not hasattr(global_pos, 'x'):
+                global_pos = global_pos.globalPosition().toPoint()
+        except Exception:
+            pass
+        source_grid = None
+        try:
+            for gw in list(getattr(self, 'group_widgets', {}).values()):
+                g = getattr(gw, 'grid', None)
+                if g is not None and card in list(getattr(g, 'cards', [])):
+                    source_grid = g
+                    break
+        except Exception:
+            source_grid = None
+        if source_grid is None:
+            try:
+                bw = getattr(self, 'buffer_widget', None)
+                if bw is not None and getattr(bw, 'grid', None) is not None and card in list(getattr(bw.grid, 'cards', [])):
+                    source_grid = bw.grid
+            except Exception:
+                pass
+        if source_grid is None:
+            try:
+                source_grid = card.parentWidget()
+            except Exception:
+                source_grid = None
+        if source_grid is None:
+            return
+        try:
+            source_index = list(source_grid.cards).index(card)
+        except Exception:
+            source_index = 0
+        try:
+            offset = global_pos - card.mapToGlobal(QPoint(0, 0))
+        except Exception:
+            try:
+                offset = QPoint(0, 0)
+            except Exception:
+                offset = global_pos
+        cards = [card]
+        source_indices = [source_index]
+        try:
+            selected = set(getattr(self, '_selected_cells', None) or [])
+            card_idx = getattr(getattr(card, 'cell', None), 'index', None)
+            if card_idx is not None and card_idx in selected and len(selected) >= 2:
+                picked = []
+                for i, c in enumerate(list(getattr(source_grid, 'cards', []))):
+                    try:
+                        ci = getattr(getattr(c, 'cell', None), 'index', None)
+                    except Exception:
+                        ci = None
+                    if ci in selected:
+                        picked.append((i, c, ci))
+                if len(picked) >= 2 and any(c is card for _, c, _ in picked):
+                    cards = [c for _, c, _ in picked]
+                    source_indices = [i for i, _, _ in picked]
+        except Exception:
+            cards = [card]
+            source_indices = [source_index]
+        session = {
+            'card': card,
+            'cards': list(cards),
+            'source_grid': source_grid,
+            'source_index': source_index,
+            'source_indices': list(source_indices),
+            'offset': offset,
+            'target_grid': source_grid,
+            'target_pos': source_index,
+        }
+        self._drag_session = session
+        try:
+            for c in cards:
+                try:
+                    c.setProperty('dragging', True)
+                    c.style().unpolish(c); c.style().polish(c)
+                    c.raise_()
+                except Exception:
+                    pass
+            card.raise_()
+        except Exception:
+            pass
+        try:
+            QApplication.instance().installEventFilter(self)
+        except Exception:
+            pass
+    except Exception:
+        try:
+            self._drag_session = None
+        except Exception:
+            pass
+"""
+
+COMMIT_CARD_DROP_SRC = r"""
+def _commit_card_drop(self, card, source_grid, target_grid, target_pos, cards=None, session=None):
+    try:
+        if session is None:
+            session = getattr(self, '_drag_session', None) or {}
+        if cards is None:
+            cards = session.get('cards') if isinstance(session, dict) else None
+        if not cards:
+            cards = [card] if card is not None else []
+        if not cards or source_grid is None or target_grid is None:
+            return
+        # Determine zone ids
+        src_zone = getattr(source_grid, 'zone_id', None)
+        tgt_zone = getattr(target_grid, 'zone_id', None)
+        # Normalize buffer id comparisons
+        _buf = '__buffer__'
+        try:
+            _buf = BUFFER_ID
+        except Exception:
+            _buf = '__buffer__'
+        def _is_buffer(z):
+            try:
+                if z == '__buffer__' or str(z) == '__buffer__':
+                    return True
+            except Exception:
+                pass
+            try:
+                return z == _buf
+            except Exception:
+                return False
+        # Resolve model lists
+        def _zone_list(z):
+            if _is_buffer(z):
+                return self.buffer_items
+            for g in getattr(self, 'groups', []):
+                if getattr(g, 'id', None) == z:
+                    return g.items
+            return None
+        src_list = _zone_list(src_zone)
+        tgt_list = _zone_list(tgt_zone)
+        # Build move items (indices in model) in source order
+        # Map cards -> cell indices
+        move_cards = []
+        seen = set()
+        for c in cards:
+            try:
+                ci = getattr(getattr(c, 'cell', None), 'index', None)
+            except Exception:
+                ci = None
+            if ci is None or id(c) in seen:
+                continue
+            seen.add(id(c))
+            move_cards.append((c, ci))
+        if not move_cards:
+            return
+        moving_indices = [ci for _, ci in move_cards]
+        moving_set = set(moving_indices)
+
+        # Fallback: if model lists missing, just rebuild visuals by moving widgets
+        if src_list is None or tgt_list is None:
+            # Simple visual move fallback
+            try:
+                for c, _ in move_cards:
+                    try:
+                        if c in source_grid.cards:
+                            source_grid.cards.remove(c)
+                    except Exception:
+                        pass
+                    try:
+                        target_grid.insert_widget(c, min(max(0, target_pos), len(target_grid.cards)))
+                        target_pos += 1
+                    except Exception:
+                        pass
+                try:
+                    source_grid.relayout()
+                except Exception:
+                    pass
+                try:
+                    target_grid.relayout()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            return
+
+        # Compute adjusted target_pos when same list
+        # target_pos is index in target_grid cards (visual). Use it as model insert index.
+        insert_at = max(0, int(target_pos))
+        if src_list is tgt_list:
+            # Remove count of moved items that were before insert_at in the visual order
+            # Need to map visual positions to model items; easier use source_indices from session if available
+            src_indices = session.get('source_indices') if isinstance(session, dict) else None
+            if src_indices:
+                before = sum(1 for si in src_indices if si < insert_at)
+                insert_at = insert_at - before
+            else:
+                # conservative
+                pass
+        # Remove moving indices from source list (all occurrences)
+        # Preserve the order as they appear in src_list
+        ordered_moving = [x for x in src_list if x in moving_set]
+        # Also include any not found in src_list but present in moving_indices (defensive)
+        for mi in moving_indices:
+            if mi not in ordered_moving and mi in moving_set:
+                # keep only those that were actually in src_list; skip ghosts
+                pass
+        # Remove
+        try:
+            src_list[:] = [x for x in src_list if x not in moving_set]
+        except Exception:
+            # manual
+            i = 0
+            while i < len(src_list):
+                if src_list[i] in moving_set:
+                    src_list.pop(i)
+                else:
+                    i += 1
+
+        # Clamp insert_at for target list
+        if src_list is tgt_list:
+            tgt_list_now = src_list
+        else:
+            tgt_list_now = tgt_list
+        insert_at = max(0, min(insert_at, len(tgt_list_now)))
+
+        # Insert in preserved order
+        for j, mi in enumerate(ordered_moving):
+            tgt_list_now.insert(insert_at + j, mi)
+
+        # Clear selection on successful non-restore drop.
+        try:
+            self._selected_cells = set()
+        except Exception:
+            pass
+
+        # Rebuild UI
+        try:
+            self._rebuild_zones()
+        except Exception:
+            # Fallback: minimal relayout
+            try:
+                source_grid.relayout()
+            except Exception:
+                pass
+            try:
+                target_grid.relayout()
+            except Exception:
+                pass
+    except Exception:
+        try:
+            self._rebuild_zones()
+        except Exception:
+            pass
+"""
+
+FINISH_CARD_DRAG_SRC = r"""
 def _finish_card_drag(self, global_pos):
     session = getattr(self, '_drag_session', None)
     if not session:
@@ -369,26 +634,75 @@ def _finish_card_drag(self, global_pos):
         QApplication.instance().removeEventFilter(self)
     except Exception:
         pass
-    card = session['card']
-    source_grid = session['source_grid']
+    card = session.get('card')
+    cards = session.get('cards') or ([card] if card is not None else [])
+    source_grid = session.get('source_grid')
     over_grid = self._drag_target_grid(global_pos)
     target_grid = over_grid or session.get('target_grid') or source_grid
     # Hide placeholders before measuring position.
-    for gw in self.group_widgets.values():
-        gw.grid.hide_placeholder()
-    if self.buffer_widget:
-        self.buffer_widget.grid.hide_placeholder()
-    if over_grid:
-        local = target_grid.mapFromGlobal(global_pos)
-        target_pos = target_grid._insert_index(local)
+    try:
+        for gw in self.group_widgets.values():
+            gw.grid.hide_placeholder()
+    except Exception:
+        pass
+    try:
+        if self.buffer_widget:
+            self.buffer_widget.grid.hide_placeholder()
+    except Exception:
+        pass
+    # Buffer-area fallback when over_grid is None (map global pos into buffer_widget rect if visible).
+    try:
+        if over_grid is None:
+            bw = getattr(self, 'buffer_widget', None)
+            if bw is not None and bw.isVisible():
+                br = bw.grid if getattr(bw, 'grid', None) is not None else bw
+                # check rect of buffer grid/widget
+                rect_widget = bw.grid if getattr(bw, 'grid', None) is not None else bw
+                top_left = rect_widget.mapToGlobal(rect_widget.rect().topLeft())
+                rect = rect_widget.rect().translated(top_left)
+                # QRect doesn't have translated(QPoint) returning QRect in all cases; build manually
+                try:
+                    from PySide6.QtCore import QRect, QPoint as _QPoint
+                    gtl = rect_widget.mapToGlobal(_QPoint(0, 0))
+                    gr = QRect(gtl.x(), gtl.y(), rect_widget.width(), rect_widget.height())
+                    if gr.contains(global_pos):
+                        target_grid = bw.grid
+                        over_grid = bw.grid
+                except Exception:
+                    # fallback: simple bounds
+                    gtl = rect_widget.mapToGlobal(QPoint(0, 0))
+                    if (gtl.x() <= global_pos.x() <= gtl.x() + rect_widget.width() and
+                        gtl.y() <= global_pos.y() <= gtl.y() + rect_widget.height()):
+                        target_grid = bw.grid
+                        over_grid = bw.grid
+    except Exception:
+        pass
+    if over_grid is not None:
+        try:
+            local = target_grid.mapFromGlobal(global_pos)
+            target_pos = target_grid._insert_index(local)
+        except Exception:
+            target_pos = session.get('target_pos', session.get('source_index', 0))
     else:
         target_pos = session.get('target_pos', session.get('source_index', 0))
-    card.setProperty("dragging", False)
-    card.style().unpolish(card)
-    card.style().polish(card)
+    # Clear dragging style on all dragged cards.
+    try:
+        for c in cards:
+            try:
+                c.setProperty("dragging", False)
+                c.style().unpolish(c)
+                c.style().polish(c)
+            except Exception:
+                pass
+    except Exception:
+        pass
     self._drag_session = None
-    self._commit_card_drop(card, source_grid, target_grid, target_pos)
-'''
+    try:
+        self._commit_card_drop(card, source_grid, target_grid, target_pos, cards=cards, session=session)
+    except TypeError:
+        # fallback for unexpected signature
+        self._commit_card_drop(card, source_grid, target_grid, target_pos)
+"""
 
 # Drop to the cell under cursor (not half-width insertion point).
 INSERT_INDEX_SRC = r'''
@@ -431,13 +745,135 @@ def _insert_index(self, pos):
 '''
 
 # RMB click on card triggers rename (replaces old relink-file dialog).
-MOUSE_RELEASE_SRC = r'''
+# Extended: double-click LMB toggles selection; selection-mode click toggles; RMB clears selection.
+MOUSE_RELEASE_SRC = r"""
 def mouseReleaseEvent(self, event):
-    if not self._moved and event.button() == Qt.RightButton:
-        self.clicked.emit(self.cell.index)
+    try:
+        import time
+        win = self.window()
+        if win is not None and not hasattr(win, '_selected_cells'):
+            try:
+                win._selected_cells = set()
+            except Exception:
+                pass
+        selected = set()
+        try:
+            selected = set(getattr(win, '_selected_cells', None) or [])
+        except Exception:
+            selected = set()
+        if not self._moved:
+            idx = None
+            try:
+                idx = getattr(self.cell, 'index', None)
+            except Exception:
+                idx = None
+            if event.button() == Qt.LeftButton and idx is not None:
+                now = time.monotonic()
+                last_ts = float(getattr(self, '_last_click_ts', 0.0) or 0.0)
+                last_idx = getattr(self, '_last_click_index', None)
+                is_double = (last_idx == idx and (now - last_ts) <= 0.35)
+                self._last_click_ts = now
+                self._last_click_index = idx
+                if is_double:
+                    # Double-click: force-select (starts selection mode).
+                    selected.add(idx)
+                    try:
+                        win._selected_cells = set(selected)
+                    except Exception:
+                        pass
+                    try:
+                        self.setProperty('selected', True)
+                        self.setStyleSheet("QFrame#card{border: 2px solid #5865f2; border-radius: 6px; background: rgba(88, 101, 242, 0.18);}")
+                        self.style().unpolish(self); self.style().polish(self); self.update()
+                    except Exception:
+                        pass
+                else:
+                    if len(selected) > 0:
+                        # Selection mode active: single click toggles this card.
+                        if idx in selected:
+                            selected.discard(idx)
+                            new_state = False
+                        else:
+                            selected.add(idx)
+                            new_state = True
+                        try:
+                            win._selected_cells = set(selected)
+                        except Exception:
+                            pass
+                        try:
+                            self.setProperty('selected', bool(new_state))
+                            if new_state:
+                                self.setStyleSheet("QFrame#card{border: 2px solid #5865f2; border-radius: 6px; background: rgba(88, 101, 242, 0.18);}")
+                            else:
+                                self.setStyleSheet("")
+                            self.style().unpolish(self); self.style().polish(self); self.update()
+                        except Exception:
+                            pass
+                    else:
+                        # No selection mode: just record timestamp for double-click detection.
+                        pass
+            elif event.button() == Qt.RightButton:
+                if len(selected) > 0:
+                    # Clear ALL selections; do NOT rename.
+                    try:
+                        win._selected_cells = set()
+                    except Exception:
+                        pass
+                    try:
+                        # Clear visuals on all known cards.
+                        for gw in list(getattr(win, 'group_widgets', {}).values()):
+                            try:
+                                for c in list(getattr(gw.grid, 'cards', [])):
+                                    try:
+                                        c._apply_selected_style(False)
+                                    except Exception:
+                                        try:
+                                            c.setProperty('selected', False)
+                                            c.setStyleSheet('')
+                                            c.style().unpolish(c); c.style().polish(c)
+                                        except Exception:
+                                            pass
+                            except Exception:
+                                pass
+                        bw = getattr(win, 'buffer_widget', None)
+                        if bw is not None:
+                            try:
+                                for c in list(getattr(bw.grid, 'cards', [])):
+                                    try:
+                                        c._apply_selected_style(False)
+                                    except Exception:
+                                        try:
+                                            c.setProperty('selected', False)
+                                            c.setStyleSheet('')
+                                            c.style().unpolish(c); c.style().polish(c)
+                                        except Exception:
+                                            pass
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                else:
+                    # Normal rename behavior.
+                    try:
+                        self.clicked.emit(self.cell.index)
+                    except Exception:
+                        pass
+    except Exception:
+        # Fallback to original behavior.
+        try:
+            if (not self._moved) and event.button() == Qt.RightButton:
+                self.clicked.emit(self.cell.index)
+        except Exception:
+            pass
     self._drag_start = None
-    super().mouseReleaseEvent(event)
-'''
+    try:
+        super().mouseReleaseEvent(event)
+    except Exception:
+        try:
+            QFrame.mouseReleaseEvent(self, event)
+        except Exception:
+            pass
+"""
 
 # Rename a single card's file in its group folder. Does NOT touch downloads.
 OPEN_RELINK_RENAME_SRC = r'''
@@ -457,15 +893,15 @@ def open_relink(self, cell_index: int) -> None:
                 group_id = g.id
                 break
         if group is None:
-            self.status.showMessage("Карточка не в группе — переименование доступно только для карточек в группе")
+            self.status.showMessage("╨Ъ╨░╤А╤В╨╛╤З╨║╨░ ╨╜╨╡ ╨▓ ╨│╤А╤Г╨┐╨┐╨╡ тАФ ╨┐╨╡╤А╨╡╨╕╨╝╨╡╨╜╨╛╨▓╨░╨╜╨╕╨╡ ╨┤╨╛╤Б╤В╤Г╨┐╨╜╨╛ ╤В╨╛╨╗╤М╨║╨╛ ╨┤╨╗╤П ╨║╨░╤А╤В╨╛╤З╨╡╨║ ╨▓ ╨│╤А╤Г╨┐╨┐╨╡")
             return
         src = Path(cell.image) if getattr(cell, 'image', None) else None
         if src is None or not src.exists():
-            QMessageBox.warning(self, "Переименовать", f"Файл не найден:\n{cell.image}")
+            QMessageBox.warning(self, "╨Я╨╡╤А╨╡╨╕╨╝╨╡╨╜╨╛╨▓╨░╤В╤М", f"╨д╨░╨╣╨╗ ╨╜╨╡ ╨╜╨░╨╣╨┤╨╡╨╜:\n{cell.image}")
             return
         prefill = (getattr(cell.tag, 'name', '') or src.stem)
         from PySide6.QtWidgets import QInputDialog
-        new_name, ok = QInputDialog.getText(self, "Переименовать", "Новое имя:", text=prefill)
+        new_name, ok = QInputDialog.getText(self, "╨Я╨╡╤А╨╡╨╕╨╝╨╡╨╜╨╛╨▓╨░╤В╤М", "╨Э╨╛╨▓╨╛╨╡ ╨╕╨╝╤П:", text=prefill)
         if not ok:
             return
         new_name = (new_name or '').strip()
@@ -526,20 +962,21 @@ def open_relink(self, cell_index: int) -> None:
                 card.set_square(card._size)
                 if hasattr(card, 'refresh_tag'):
                     card.refresh_tag()
-            self.status.showMessage(f"Переименовано: {dst.name}")
+            self.status.showMessage(f"╨Я╨╡╤А╨╡╨╕╨╝╨╡╨╜╨╛╨▓╨░╨╜╨╛: {dst.name}")
         except Exception as e:
             try:
-                QMessageBox.warning(self, "Переименовать", f"Не удалось переименовать:\n{e}")
+                QMessageBox.warning(self, "╨Я╨╡╤А╨╡╨╕╨╝╨╡╨╜╨╛╨▓╨░╤В╤М", f"╨Э╨╡ ╤Г╨┤╨░╨╗╨╛╤Б╤М ╨┐╨╡╤А╨╡╨╕╨╝╨╡╨╜╨╛╨▓╨░╤В╤М:\n{e}")
             except Exception:
                 pass
     except Exception as e:
         try:
-            QMessageBox.warning(self, "Переименовать", f"Ошибка переименования:\n{e}")
+            QMessageBox.warning(self, "╨Я╨╡╤А╨╡╨╕╨╝╨╡╨╜╨╛╨▓╨░╤В╤М", f"╨Ю╤И╨╕╨▒╨║╨░ ╨┐╨╡╤А╨╡╨╕╨╝╨╡╨╜╨╛╨▓╨░╨╜╨╕╤П:\n{e}")
         except Exception:
             pass
 '''
 
 # Fix phantom windows: CardWidget created QLabel() without parent (top-level flash).
+# + selection helpers: timestamp for double-click detection (no mouseDoubleClickEvent in backup).
 CARDWIDGET_INIT_SRC = r'''
 def __init__(self, cell, size=96, show_name=True, parent=None):
     QFrame.__init__(self, parent)
@@ -553,6 +990,8 @@ def __init__(self, cell, size=96, show_name=True, parent=None):
     self.setAttribute(Qt.WA_AcceptTouchEvents, True)
     self._drag_start = None
     self._moved = False
+    self._last_click_ts = 0.0
+    self._last_click_index = None
     self._size = size
     self._number_visible = False
     self._show_name = bool(show_name)
@@ -805,7 +1244,7 @@ def dropEvent(self, event):
         except Exception:
             pass
         try:
-            win.status.showMessage("Импортировано файлов: " + str(n))
+            win.status.showMessage("╨Ш╨╝╨┐╨╛╤А╤В╨╕╤А╨╛╨▓╨░╨╜╨╛ ╤Д╨░╨╣╨╗╨╛╨▓: " + str(n))
         except Exception:
             pass
 """
@@ -817,10 +1256,12 @@ FUNC_REPLACEMENTS = {
     'relayout': RELAYOUT_SRC,           # fix phantom windows during relayout
     '_rebuild_zones': REBUILD_ZONES_SRC, # reduce flicker during rebuild
     '__init__': CARDWIDGET_INIT_SRC,    # fix phantom QLabel windows (CardWidget only; no-arg super() breaks)
-    '_update_card_drag': UPDATE_CARD_DRAG_SRC,
+    'start_card_drag': START_CARD_DRAG_SRC, # multi-select aware drag session
+    # '_update_card_drag' intentionally NOT replaced (keep original backup behavior)
     '_finish_card_drag': FINISH_CARD_DRAG_SRC,
+    '_commit_card_drop': COMMIT_CARD_DROP_SRC, # multi-card drop commit
     '_insert_index': INSERT_INDEX_SRC,
-    'mouseReleaseEvent': MOUSE_RELEASE_SRC, # RMB-only click emits signal (LMB reserved for drag)
+    'mouseReleaseEvent': MOUSE_RELEASE_SRC, # double-click select / selection-mode click / RMB clear-or-rename
     'open_relink': OPEN_RELINK_RENAME_SRC,  # RMB rename: renames file in group folder only
     'dragEnterEvent': DRAG_ENTER_EVENT_SRC, # DropGrid: accept internal drag or local image files
     'dragMoveEvent': DRAG_MOVE_EVENT_SRC,   # DropGrid: highlight insert pos for internal/file drag
