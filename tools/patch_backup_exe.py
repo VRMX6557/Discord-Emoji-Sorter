@@ -1256,6 +1256,7 @@ def __init__(self, cell, size=96, show_name=True, parent=None):
         except Exception:
             pass
     self.setAttribute(Qt.WA_AcceptTouchEvents, True)
+    self.setAttribute(Qt.WA_Hover, True)
     self._drag_start = None
     self._moved = False
     self._last_click_ts = 0.0
@@ -1263,6 +1264,76 @@ def __init__(self, cell, size=96, show_name=True, parent=None):
     self._size = size
     self._number_visible = False
     self._show_name = bool(show_name)
+    self._movie = None
+    self._anim_mode = 'hover'
+    self._hovered = False
+    self._in_anim_apply = False
+
+    def _show_static():
+        self._in_anim_apply = True
+        try:
+            self.set_square(self._size)
+        finally:
+            self._in_anim_apply = False
+
+    def _apply_anim_mode(mode, play=False):
+        self._anim_mode = mode
+        m = getattr(self, '_movie', None)
+        if m is not None:
+            try:
+                m.stop()
+            except Exception:
+                pass
+            self._movie = None
+            self._on_anim_frame = None
+        path = str(getattr(getattr(self, 'cell', None), 'image', '') or '')
+        if not path.lower().endswith('.gif') or mode == 'off':
+            _show_static()
+            return
+        try:
+            from PySide6.QtGui import QMovie
+            from PySide6.QtCore import QSize
+            m = QMovie(path)
+            side_size = max(16, int(getattr(self, '_size', 0)))
+            margin = 2 if side_size < 48 else 3
+            caption_h = (10 if side_size < 72 else 16) if side_size >= 40 else 0
+            target = QSize(max(1, side_size - margin * 2), max(1, side_size - margin * 2 - caption_h))
+            win = self.window()
+            cache = getattr(win, '_pixmap_cache', None) if win is not None else None
+            if cache is None and win is not None:
+                cache = {}
+                win._pixmap_cache = cache
+
+            def _on_anim_frame():
+                try:
+                    raw = m.currentPixmap()
+                    if raw.isNull():
+                        return
+                    key = (path + '#anim' + str(m.currentFrameNumber()), target.width(), target.height())
+                    pm = cache.get(key) if cache is not None else None
+                    if pm is None:
+                        pm = raw.scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                        if cache is not None:
+                            if len(cache) >= 512:
+                                cache.clear()
+                            cache[key] = pm
+                    self.image_label.setPixmap(pm)
+                except Exception:
+                    pass
+
+            m.frameChanged.connect(_on_anim_frame)
+            self._movie = m
+            self._on_anim_frame = _on_anim_frame
+            if play:
+                m.start()
+                _on_anim_frame()
+            else:
+                _show_static()
+        except Exception:
+            _show_static()
+
+    self._show_static = _show_static
+    self._apply_anim_mode = _apply_anim_mode
     lay = QVBoxLayout(self)
     lay.setContentsMargins(3, 3, 3, 3)
     lay.setSpacing(0)
@@ -1651,6 +1722,125 @@ def __init__(self):
     self._download_thread = None
     self._download_worker = None
     self._lang = 'ru'
+    self._anim_mode = 'hover'
+
+    def _anim_icon(mode, size=16):
+        from PySide6.QtGui import QPixmap, QPainter, QColor, QIcon, QPolygonF
+        from PySide6.QtCore import QPointF, QRectF
+        pm = QPixmap(size, size)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        try:
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.scale(float(size) / 24.0, float(size) / 24.0)
+            p.setPen(Qt.NoPen)
+            if mode == 'always':
+                p.setBrush(QColor('#7fb0ff'))
+                p.drawPolygon(QPolygonF([QPointF(6, 4.5), QPointF(20, 12), QPointF(6, 19.5)]))
+            elif mode == 'hover':
+                p.setBrush(QColor('#7fb0ff'))
+                p.drawPolygon(QPolygonF([QPointF(5, 3), QPointF(5, 18), QPointF(9, 14), QPointF(12, 20), QPointF(15, 18.6), QPointF(12, 12.8), QPointF(18, 12.8)]))
+                p.drawPolygon(QPolygonF([QPointF(17.2, 2.5), QPointF(18.1, 5.2), QPointF(20.8, 6.1), QPointF(18.1, 7), QPointF(17.2, 9.7), QPointF(16.3, 7), QPointF(13.6, 6.1), QPointF(16.3, 5.2)]))
+            else:
+                p.setBrush(QColor('#c8ccd4'))
+                p.drawRoundedRect(QRectF(7, 5, 3.5, 14), 1.2, 1.2)
+                p.drawRoundedRect(QRectF(13.5, 5, 3.5, 14), 1.2, 1.2)
+        finally:
+            p.end()
+        return QIcon(pm)
+
+    def _apply_anim_mode():
+        mode = getattr(self, '_anim_mode', 'hover')
+        btn = getattr(self, 'anim_mode_btn', None)
+        if btn is not None:
+            try:
+                btn.setIcon(_anim_icon(mode, 18))
+                btn.setToolTip(self._t('anim_' + mode))
+            except Exception:
+                pass
+        cards = []
+        try:
+            from PySide6.QtWidgets import QWidget as _AnimQWidget
+            cards = [w for w in self.findChildren(_AnimQWidget)
+                     if str(w.objectName() or '') == 'card' and hasattr(w, '_apply_anim_mode')]
+        except Exception:
+            cards = []
+        visible = set()
+        if mode == 'always':
+            for c in cards:
+                try:
+                    if c.isVisible() and not c.visibleRegion().isEmpty():
+                        visible.add(id(c))
+                except Exception:
+                    pass
+        for c in cards:
+            try:
+                fn = getattr(c, '_apply_anim_mode', None)
+                if fn is not None:
+                    fn(mode, id(c) in visible)
+            except Exception:
+                pass
+
+    def _cycle_anim_mode():
+        order = ['hover', 'off', 'always']
+        try:
+            idx = order.index(getattr(self, '_anim_mode', 'hover'))
+        except Exception:
+            idx = 0
+        self._anim_mode = order[(idx + 1) % len(order)]
+        try:
+            self._apply_anim_mode()
+        except Exception:
+            pass
+        try:
+            self._save_session(reason='manual', show_status=False)
+        except Exception:
+            pass
+
+    self._anim_icon = _anim_icon
+
+    from PySide6.QtWidgets import QLabel
+    self._glass_tip = QLabel(None)
+    self._glass_tip.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowTransparentForInput)
+    self._glass_tip.setAttribute(Qt.WA_TranslucentBackground, True)
+    self._glass_tip.setObjectName('glassTip')
+    self._tip_anchor = None
+
+    def _make_tip_pixmap(text):
+        from PySide6.QtGui import QPixmap, QPainter, QColor, QPen, QFontMetrics, QFont
+        from PySide6.QtCore import QRectF
+        txt = str(text)
+        font = QFont('Segoe UI', 9)
+        fm = QFontMetrics(font)
+        w = fm.horizontalAdvance(txt) + 20
+        h = fm.height() + 10
+        pm = QPixmap(w + 6, h + 6)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 90))
+        p.drawRoundedRect(QRectF(2, 3, w + 2, h + 2), 7, 7)
+        p.setBrush(QColor(46, 50, 58, 215))
+        p.setPen(QPen(QColor(255, 255, 255, 45), 1))
+        p.drawRoundedRect(QRectF(1, 1, w + 4, h + 4), 7, 7)
+        p.setPen(QColor('#f2f3f5'))
+        p.setFont(font)
+        p.drawText(QRectF(1, 1, w + 4, h + 4), Qt.AlignCenter, txt)
+        p.end()
+        return pm
+
+    self._make_tip_pixmap = _make_tip_pixmap
+    try:
+        from PySide6.QtCore import QTimer
+        self._tip_timer = QTimer(self)
+        self._tip_timer.setSingleShot(True)
+        self._tip_timer.timeout.connect(self._glass_tip.hide)
+    except Exception:
+        self._tip_timer = None
+
+    self._apply_anim_mode = _apply_anim_mode
+    self._cycle_anim_mode = _cycle_anim_mode
 
     self._I18N = {
         'ru': {
@@ -1724,6 +1914,9 @@ def __init__(self):
             'relink_swapped': 'Ячейки {a} и {b} поменяны местами',
             'find_title': 'Поиск по имени',
             'find_prompt': 'Имя карточки:',
+            'anim_always': 'Анимация: Всегда',
+            'anim_hover': 'Анимация: Наведение',
+            'anim_off': 'Анимация: Выключить',
             'window_title': 'Emoji Sorter'
         },
         'en': {
@@ -1797,6 +1990,9 @@ def __init__(self):
             'relink_swapped': 'Cells {a} and {b} swapped',
             'find_title': 'Find by name',
             'find_prompt': 'Card name:',
+            'anim_always': 'Animation: Always',
+            'anim_hover': 'Animation: Hover',
+            'anim_off': 'Animation: Off',
             'window_title': 'Emoji Sorter'
         }
     }
@@ -1894,6 +2090,7 @@ def __init__(self):
             )
             try:
                 data['lang'] = getattr(self, '_lang', 'ru')
+                data['anim_mode'] = getattr(self, '_anim_mode', 'hover')
             except Exception:
                 pass
             err = storage.save_json(storage.session_path(), data)
@@ -2244,6 +2441,12 @@ def __init__(self):
             lang = getattr(self, '_lang', 'ru')
             is_ru = str(lang).lower().startswith('ru')
             flag = '\U0001F1F7\U0001F1FA' if is_ru else '\U0001F1FA\U0001F1F8'
+            try:
+                _abtn = getattr(self, 'anim_mode_btn', None)
+                if _abtn is not None:
+                    _abtn.setToolTip(self._t('anim_' + str(getattr(self, '_anim_mode', 'hover'))))
+            except Exception:
+                pass
             # Hide buffer hint label ("Эмодзи отсюда..." / "Emojis from here...")
             try:
                 from PySide6.QtWidgets import QLabel
@@ -2577,6 +2780,19 @@ def __init__(self):
     except Exception:
         pass
     self._restore_session()
+    try:
+        import emoji_sorter.storage as _anim_storage
+        _adata, _aerr = _anim_storage.load_json(_anim_storage.session_path())
+        if _adata:
+            _amode = _adata.get('anim_mode')
+            if _amode in ('always', 'hover', 'off'):
+                self._anim_mode = _amode
+    except Exception:
+        pass
+    try:
+        self._apply_anim_mode()
+    except Exception:
+        pass
     try:
         # if no lang was restored (old session), detect system language
         if not getattr(self, '_lang_from_session', False):
@@ -2937,6 +3153,93 @@ def _on_download_thread_finished(self):
 
 EVENT_FILTER_SRC = r'''
 def eventFilter(self, obj, event):
+    # Frosted tooltips: center on the widget, keep a 5px gap, flip at screen
+    # edges so a tooltip never covers neighbouring controls.
+    try:
+        if event.type() == event.Type.ToolTip and obj is not None and hasattr(obj, 'toolTip'):
+            text = str(obj.toolTip() or '')
+            if text and hasattr(obj, 'mapToGlobal'):
+                from PySide6.QtWidgets import QApplication
+                tip = getattr(self, '_glass_tip', None)
+                if tip is not None:
+                    pm = self._make_tip_pixmap(text)
+                    tip.setPixmap(pm)
+                    tip.resize(pm.size())
+                    w = max(1, pm.width())
+                    h = max(1, pm.height())
+                    r = obj.rect()
+                    bottom = obj.mapToGlobal(r.bottomLeft())
+                    screen = QApplication.screenAt(bottom) or QApplication.primaryScreen()
+                    sg = screen.geometry()
+                    x = bottom.x() + r.width() // 2 - w // 2
+                    y = bottom.y() + 5
+                    if x + w > sg.right() - 6:
+                        x = sg.right() - w - 6
+                    if x < sg.left() + 6:
+                        x = sg.left() + 6
+                    if y + h > sg.bottom() - 6:
+                        y = obj.mapToGlobal(r.topLeft()).y() - h - 5
+                    tip.move(x, y)
+                    tip.show()
+                    tip.raise_()
+                    self._tip_anchor = obj
+                    t = getattr(self, '_tip_timer', None)
+                    if t is not None:
+                        t.start(3500)
+                    return True
+    except Exception:
+        pass
+    # Hide the custom tooltip when the pointer leaves its anchor widget.
+    try:
+        tip = getattr(self, '_glass_tip', None)
+        anchor = getattr(self, '_tip_anchor', None)
+        if tip is not None and anchor is not None and tip.isVisible() and event.type() == event.Type.MouseMove:
+            from PySide6.QtGui import QCursor
+            from PySide6.QtCore import QRect
+            top = anchor.mapToGlobal(anchor.rect().topLeft())
+            if not QRect(top, anchor.size()).adjusted(-4, -4, 4, 4).contains(QCursor.pos()):
+                tip.hide()
+                self._tip_anchor = None
+    except Exception:
+        pass
+    # Hover animation: QMovie runs only while the pointer is over the card.
+    try:
+        if obj is not None and str(getattr(obj, 'objectName', lambda: '')() or '') == 'card':
+            if getattr(self, '_anim_mode', 'hover') == 'hover':
+                m = getattr(obj, '_movie', None)
+                if event.type() == event.Type.HoverEnter:
+                    obj._hovered = True
+                    if m is not None:
+                        m.start()
+                        try:
+                            fn = getattr(obj, '_on_anim_frame', None)
+                            if fn is not None:
+                                fn()
+                        except Exception:
+                            pass
+                elif event.type() == event.Type.HoverLeave:
+                    obj._hovered = False
+                    if m is not None:
+                        m.stop()
+                    try:
+                        obj._show_static()
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    # Always mode: re-evaluate which cards are on screen after scrolling.
+    try:
+        if getattr(self, '_anim_mode', 'hover') == 'always' and event.type() == event.Type.Scroll:
+            t = getattr(self, '_anim_scroll_timer', None)
+            if t is None:
+                from PySide6.QtCore import QTimer
+                t = QTimer(self)
+                t.setSingleShot(True)
+                t.timeout.connect(self._apply_anim_mode)
+                self._anim_scroll_timer = t
+            t.start(120)
+    except Exception:
+        pass
     # Auto-adjust spinbox maxima by available width (main area / buffer pane).
     # (disabled: was causing post-startup freeze)
     # Recalculate once after buffer splitter drag ends (mouse release), not during drag.
@@ -3327,6 +3630,12 @@ def _build_ui(self):
     self.download_size.setValue(32)
     self.download_size.setSingleStep(16)
     apply_row.addWidget(self.download_size)
+    self.anim_mode_btn = QPushButton()
+    self.anim_mode_btn.setObjectName("animToggle")
+    self.anim_mode_btn.setFixedSize(26, 24)
+    self.anim_mode_btn.setFlat(True)
+    self.anim_mode_btn.clicked.connect(self._cycle_anim_mode)
+    apply_row.addWidget(self.anim_mode_btn)
     self.download_status = QLabel("Ожидание")
     self.download_status.setObjectName("muted")
     self.download_status.setWordWrap(False)
@@ -3562,6 +3871,31 @@ def set_square(self, size: int) -> None:
                     cache.clear()
                 cache[key] = pm
         self.image_label.setPixmap(pm)
+    # Animated cards: create/refresh QMovie after size changes. The guard
+    # prevents recursion when _apply_anim_mode restores a static pixmap.
+    if str(getattr(getattr(self, 'cell', None), 'image', '') or '').lower().endswith('.gif') and not getattr(self, '_in_anim_apply', False):
+        try:
+            mode = str(getattr(self.window(), '_anim_mode', 'hover') or 'hover')
+        except Exception:
+            mode = 'hover'
+        if mode not in ('always', 'hover', 'off'):
+            mode = 'hover'
+        play = bool(getattr(self, '_hovered', False))
+        try:
+            if mode == 'always' and not self.visibleRegion().isEmpty():
+                play = True
+        except Exception:
+            pass
+        try:
+            fn = getattr(self, '_apply_anim_mode', None)
+            if fn is not None:
+                self._in_anim_apply = True
+                try:
+                    fn(mode, play)
+                finally:
+                    self._in_anim_apply = False
+        except Exception:
+            pass
 '''
 
 
@@ -3867,13 +4201,15 @@ def patch_exe(base_exe: Path, out_exe: Path, window_title: str | None = None):
     # `nc.co_name in replacements`, which previously was never true for it).
     replacements['set_collapsed'] = replacements['__groupwidget_set_collapsed__']
 
-    # Style tooltip to match app (variant A: compact dark, same for all).
-    # Also add button rules: blue copy icon, red hover for delete icon.
+    # Style tooltip to match app (frosted-glass backing: translucent surface,
+    # thin light border, rounded corners). Qt stylesheets cannot blur the
+    # content behind a tooltip, so the glass effect is approximated with
+    # alpha compositing. Also add button rules: blue copy, red hover delete.
     const_replacements = dict(CONST_REPLACEMENTS)
     def _style_with_tooltip(text):
-        rule = ("\n        QToolTip { background: #1a1b1e; color: #f2f3f5; "
-                "border: 1px solid #3f4147; border-radius: 4px; "
-                "padding: 3px 6px; font-size: 11px; }\n"
+        rule = ("\n        QToolTip { background: rgba(46, 50, 58, 210); color: #f2f3f5; "
+                "border: 1px solid rgba(255, 255, 255, 38); border-radius: 7px; "
+                "padding: 1px 5px; margin: 0px; font-size: 11px; }\n"
                 "        QPushButton#primaryIcon { background: #5865f2; border: 1px solid #5865f2; border-radius: 6px; padding: 0px; margin: 0px; }\n"
                 "        QPushButton#primaryIcon:hover { background: #4752c4; border: 1px solid #4752c4; }\n"
                 "        QPushButton#dangerIcon { padding: 0px; margin: 0px; }\n"
